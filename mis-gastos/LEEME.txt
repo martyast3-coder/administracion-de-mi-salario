@@ -1,0 +1,5 @@
+En la Terminal, dentro de esta carpeta:
+
+python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && python app.py
+
+Luego abre http://localhost:8050

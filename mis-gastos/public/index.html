@@ -1,0 +1,62 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Administración de mis gastos personales</title>
+<style>
+:root{color-scheme:light dark}body{font-family:system-ui;max-width:900px;margin:auto;padding:16px}
+input,select,button{font:inherit;padding:8px;margin:3px}button{cursor:pointer}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{border:1px solid #8886;border-radius:10px;padding:12px}.card b{display:block;font-size:1.2em}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #8884;padding:6px;text-align:left}
+#msg{color:#d33}[hidden]{display:none}
+</style>
+<h1>Administración de mis gastos personales</h1><p id="msg"></p>
+<form id="login" hidden><p id="hint"></p>
+<input name="username" placeholder="Usuario" required><input name="password" type="password" placeholder="Clave (mín. 8)" minlength="8" required><button>Entrar</button></form>
+<main id="main" hidden>
+<input type="month" id="ym"><select id="half"><option value="">Todo el mes</option><option value="Q15">Quincena del 15</option><option value="Q30">Quincena del 30</option></select><button id="out">Salir</button>
+<div class="cards" id="cards"></div>
+<h2>Ingreso</h2><form id="inc"><select name="half"><option value="Q15">Del 15</option><option value="Q30">Del 30</option></select><select name="type"><option value="SALARIO">Salario</option><option value="ADICIONAL">Adicional</option></select>
+<input name="description" placeholder="Descripción" required><input name="amount" type="number" step="0.01" min="0.01" placeholder="RD$" required><input name="date" type="date" required><button>Agregar</button></form>
+<div class="wrap"><table id="incs"></table></div>
+<h2>Gasto</h2><form id="tx"><select name="half"><option value="Q15">Del 15</option><option value="Q30">Del 30</option></select><select name="categoryId"></select>
+<select name="type"><option value="FIJO">Fijo</option><option value="VARIABLE">Variable</option></select><select name="status"><option value="PENDIENTE">Pendiente</option><option value="PAGADO">Pagado</option><option value="ATRASADO">Pago atrasado</option></select>
+<input name="description" placeholder="Descripción" required><input name="amount" type="number" step="0.01" min="0.01" placeholder="RD$" required><input name="date" type="date" required><input name="notes" placeholder="Observaciones"><button>Guardar</button><button type="reset">Limpiar</button></form>
+<div class="wrap"><table id="txs"></table></div></main>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money=n=>new Intl.NumberFormat('es-DO',{style:'currency',currency:'DOP'}).format(n);
+let data, editing=null;
+async function api(url,method='GET',body){
+  const r=await fetch('/api/'+url,{method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body)});
+  const j=await r.json(); $('#msg').textContent=r.ok?'':j.error; if(!r.ok) throw j; return j;
+}
+function period(){const [year,month]=$('#ym').value.split('-');return{year,month}}
+async function load(){
+  data=await api('month?'+new URLSearchParams({...period(),half:$('#half').value}));
+  $('#login').hidden=true; $('#main').hidden=false;
+  const sum=a=>a.reduce((s,x)=>s+Math.round(x.amount*100),0)/100;
+  const inc=sum(data.incomes), t=data.transactions, all=sum(t), paid=sum(t.filter(x=>x.status==='PAGADO'));
+  $('#cards').innerHTML=[['Salario',money(sum(data.incomes.filter(i=>i.type==='SALARIO')))],['Ingresos totales',money(inc)],['Gastos',money(all)],['Pagado',money(paid)],['Pendiente',money(all-paid)],['Disponible',money(inc-all)],['Me queda tras lo pagado',money(['Q15','Q30'].reduce((s,q)=>s+Math.max(sum(data.incomes.filter(i=>i.half===q))-sum(t.filter(x=>x.half===q&&x.status==='PAGADO')),0),0))],['Sobra tras gastos y ahorro 15%',money(inc-all-inc*.15)],['Ingreso usado',inc?(all/inc*100).toFixed(1)+'%':'—']].map(([k,v])=>`<div class="card">${k}<b>${v}</b></div>`).join('');
+  const sel=$('#tx').categoryId, old=sel.value;
+  sel.innerHTML=data.categories.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join(''); if(old) sel.value=old;
+  $('#incs').innerHTML=data.incomes.map(i=>`<tr><td>${i.date.slice(0,10)}</td><td>${esc(i.description)}</td><td>${money(i.amount)}</td><td><button data-a="di" data-id="${i.id}">Eliminar</button></td></tr>`).join('');
+  $('#txs').innerHTML=t.map(x=>`<tr><td>${x.date.slice(0,10)}</td><td>${esc(x.description)}</td><td>${esc(x.category.name)}</td><td>${money(x.amount)}</td><td>${x.status}</td><td><button data-a="e" data-id="${x.id}">Editar</button><button data-a="d" data-id="${x.id}">Eliminar</button></td></tr>`).join('');
+}
+$('#login').onsubmit=async e=>{e.preventDefault();await api('login','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();load()};
+for(const [id,url] of [['inc','incomes'],['tx','transactions']]) $('#'+id).onsubmit=async e=>{
+  e.preventDefault(); const f=e.target, body={...Object.fromEntries(new FormData(f)),...period()};
+  if(id==='tx'&&editing) await api(url+'/'+editing,'PUT',body); else await api(url,'POST',body);
+  f.reset(); load();
+};
+$('#tx').onreset=()=>editing=null;
+document.onclick=async e=>{
+  const {a,id}=e.target.dataset; if(!a) return;
+  if(a==='e'){const x=data.transactions.find(t=>t.id===id),f=$('#tx');editing=id;
+    for(const k of ['half','categoryId','type','status','description','amount','notes']) f.elements[k].value=x[k]??'';
+    f.elements.date.value=x.date.slice(0,10); f.scrollIntoView(); return;}
+  if(confirm('¿Eliminar este registro?')){await api((a==='di'?'incomes/':'transactions/')+id,'DELETE');load()}
+};
+$('#ym').onchange=$('#half').onchange=()=>{$('#tx').reset();load()};
+$('#out').onclick=async()=>{await api('logout','POST');location.reload()};
+$('#ym').value=new Date().toLocaleDateString('en-CA').slice(0,7);
+load().catch(async()=>{const s=await api('status');$('#msg').textContent='';$('#login').hidden=false;$('#hint').textContent=s.setup?'Primera vez: crea tu usuario y clave.':'Inicia sesión.'});
+</script><script src="modules.js"></script></html>
