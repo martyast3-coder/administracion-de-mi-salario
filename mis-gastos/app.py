@@ -1,15 +1,24 @@
-fimport calendar, os, secrets, uuid
+import calendar, os, secrets, uuid
 from datetime import date
 from pathlib import Path
 from typing import Optional
-from flask import Flask, abort, jsonify, request, session
+from flask import Flask, abort, jsonify, redirect, request, session
 from sqlalchemy import JSON, BigInteger, ForeignKey, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from werkzeug.security import check_password_hash, generate_password_hash
 
 ROOT = Path(__file__).parent
-# SQLite por defecto; para PostgreSQL definir DATABASE_URL
-engine = create_engine(os.getenv("DATABASE_URL", f"sqlite:///{ROOT / 'marty.db'}"))
+# En Vercel se usa PostgreSQL (DATABASE_URL); en local, SQLite
+ON_VERCEL = bool(os.getenv("VERCEL"))
+db_url = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+if not db_url:
+    if ON_VERCEL:
+        raise RuntimeError("Falta la variable DATABASE_URL en Vercel")
+    db_url = f"sqlite:///{ROOT / 'marty.db'}"
+for prefix in ("postgresql://", "postgres://"):
+    if db_url.startswith(prefix):
+        db_url = "postgresql+psycopg://" + db_url[len(prefix):]
+engine = create_engine(db_url, pool_pre_ping=True)
 CATS = ["Supermercado", "Comidas fuera", "Ropa", "Educación", "Ocio", "Parqueo", "Falla del carro",
         "Combustible", "Tarjeta de crédito", "Préstamos", "Imprevistos", "Barbería", "Lavada del carro", "Otros"]
 new_id = lambda: uuid.uuid4().hex
@@ -48,13 +57,19 @@ class Record(Base):  # deudas, ahorro, Liam, negocio
 
 Base.metadata.create_all(engine)
 
-key_file = ROOT / ".secret_key"
-if not key_file.exists():
-    key_file.write_text(secrets.token_hex(32))
+# En Vercel no se pueden crear archivos: la clave viene de la variable SECRET_KEY
+secret = os.getenv("SECRET_KEY")
+if not secret:
+    if ON_VERCEL:
+        raise RuntimeError("Falta la variable SECRET_KEY en Vercel")
+    key_file = ROOT / ".secret_key"
+    if not key_file.exists():
+        key_file.write_text(secrets.token_hex(32))
+    secret = key_file.read_text()
 
 app = Flask(__name__, static_folder="public", static_url_path="")
-app.secret_key = key_file.read_text()
-app.config.update(SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_HTTPONLY=True)
+app.secret_key = secret
+app.config.update(SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=ON_VERCEL)
 
 def fail(message, status=400):
     response = jsonify(error=message)
@@ -66,7 +81,9 @@ def uid():
 
 @app.get("/")
 def home():
-    return app.send_static_file("index.html")
+    if (ROOT / "public" / "index.html").exists():
+        return app.send_static_file("index.html")
+    return redirect("/index.html")  # en Vercel lo sirve el CDN
 
 @app.get("/api/status")
 def status():
